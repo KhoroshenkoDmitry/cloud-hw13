@@ -1,0 +1,12 @@
+#cloud-config
+users:
+  - default
+  - name: packer
+    groups: [sudo]
+    shell: /bin/bash
+    sudo: ALL=(ALL) NOPASSWD:ALL
+    lock_passwd: true
+    ssh_authorized_keys:
+      - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIP1S5eIgZREOqqZwgcYQtqkmRkuM52QpadKJcEV0ysMw asteri@DESKTOP-2T0KM98
+ssh_pwauth: false
+disable_root: true

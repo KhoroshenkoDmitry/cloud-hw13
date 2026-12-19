@@ -1,0 +1,111 @@
+---
+- name: Создание и запуск виртуальной машины
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  vars:
+    image_path: "{{ playbook_dir }}/../artifacts/qemu/cloud-hw13.qcow2"
+    overlay_path: "{{ playbook_dir }}/../artifacts/qemu/runtime.qcow2"
+    pid_path: /tmp/cloud-hw13.pid
+    vm_http_port: 8080
+    vm_ssh_port: 2222
+    ssh_private_key: "{{ playbook_dir }}/../packer/keys/packer_ed25519"
+
+  tasks:
+    - name: Создать диск виртуальной машины на основе образа
+      ansible.builtin.command:
+        cmd: >
+          qemu-img create -f qcow2 -F qcow2
+          -b {{ image_path }} {{ overlay_path }}
+      args:
+        creates: "{{ overlay_path }}"
+
+    - name: Запустить виртуальную машину
+      ansible.builtin.shell: |
+        if [ -f "{{ pid_path }}" ] && kill -0 "$(cat "{{ pid_path }}")" 2>/dev/null; then
+          echo RUNNING
+        else
+          rm -f "{{ pid_path }}"
+          qemu-system-x86_64 \
+            -name cloud-hw13 \
+            -machine accel=tcg \
+            -m 2048 \
+            -smp 2 \
+            -drive file="{{ overlay_path }}",format=qcow2,if=virtio \
+            -netdev user,id=net0,hostfwd=tcp:127.0.0.1:{{ vm_http_port }}-:80,hostfwd=tcp:127.0.0.1:{{ vm_ssh_port }}-:22 \
+            -device virtio-net-pci,netdev=net0 \
+            -display none \
+            -daemonize \
+            -pidfile "{{ pid_path }}"
+          echo STARTED
+        fi
+      args:
+        executable: /bin/bash
+      register: vm_start
+      changed_when: "'STARTED' in vm_start.stdout"
+
+    - name: Дождаться доступности SSH
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: "{{ vm_ssh_port }}"
+        delay: 5
+        timeout: 180
+
+    - name: Добавить виртуальную машину в динамический inventory
+      ansible.builtin.add_host:
+        name: cloud-hw13
+        groups: flask_vm
+        ansible_host: 127.0.0.1
+        ansible_port: "{{ vm_ssh_port }}"
+        ansible_user: packer
+        ansible_ssh_private_key_file: "{{ ssh_private_key }}"
+        ansible_ssh_common_args: "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
+        ansible_python_interpreter: /usr/bin/python3
+
+- name: Настройка и проверка служб виртуальной машины
+  hosts: flask_vm
+  become: true
+  gather_facts: false
+
+  tasks:
+    - name: Дождаться готовности SSH-соединения
+      ansible.builtin.wait_for_connection:
+        timeout: 180
+        sleep: 5
+
+    - name: Включить и запустить Flask
+      ansible.builtin.systemd:
+        name: flask
+        enabled: true
+        state: started
+
+    - name: Включить и запустить Nginx
+      ansible.builtin.systemd:
+        name: nginx
+        enabled: true
+        state: started
+
+    - name: Проверить главную страницу приложения
+      ansible.builtin.uri:
+        url: http://127.0.0.1:8080/
+        return_content: true
+        status_code: 200
+      register: app_response
+      until: app_response.status == 200 and "Hello from Flask!" in app_response.content
+      retries: 12
+      delay: 5
+      become: false
+      delegate_to: localhost
+
+    - name: Проверить health endpoint
+      ansible.builtin.uri:
+        url: http://127.0.0.1:8080/health
+        return_content: true
+        status_code: 200
+      register: health_response
+      until: health_response.status == 200 and "healthy" in health_response.content
+      retries: 12
+      delay: 5
+      become: false
+      delegate_to: localhost

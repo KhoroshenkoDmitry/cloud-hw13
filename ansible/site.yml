@@ -1,0 +1,6 @@
+---
+- name: Configure Flask web application
+  hosts: all
+  become: true
+  roles:
+    - webapp
